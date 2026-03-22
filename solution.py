@@ -3,17 +3,37 @@ from typing import List
 from string import ascii_lowercase, ascii_uppercase
 
 class InvalidColumnCharacterException(Exception):
+    """Exception raised when disallowed character (not +, *, letters, _) encountered in the role or new column name
+    """
     def __init__(self, character : str, message : str = "Only letters and '_' allowed, given: "):
         self.message = message + character
         super().__init__(self.message)
 
 def check_column_name(column_name : str):
+    """Void function for checking column name for illegal characters
+
+    Parameters:
+    column_name (str): Column name for validation
+
+    Returns:
+    None
+    """
     allowed_column_chars = ascii_lowercase + ascii_uppercase + '_'
     for char in column_name:
         if char not in allowed_column_chars:
             raise InvalidColumnCharacterException(char)
 
-def parse_role_string(role : str) -> List:
+def parse_role_string(role : str) -> List[tuple]:
+    """Function that parses role into actionable list of operators (*,+,-) and column names
+
+    Parameters:
+    role (str): Expression that uses column_names and operators that requires parsing eg. "label_one + label_two"
+
+    Returns:
+    List[Tuple]: List of alternating tuples containing either column
+        name or operator (marked by the [0] position) and value on the [1] position.
+        Eg. [('column_name', 'label_one'), ('operator', '+'), ('column_name', 'label_two')]
+    """
     result = []
     current_column_name = ""
     allowed_column_chars = ascii_lowercase + ascii_uppercase + '_'
@@ -34,6 +54,16 @@ def parse_role_string(role : str) -> List:
     return result
 
 def add_virtual_column(df: pd.DataFrame, role: str, new_column: str) -> pd.DataFrame:
+    """Function that processes the pd.DataFrame (df) and according to expression (role) adds new column with specified name (new_column).
+
+    Arguments:
+    df (pd.DataFrame): DataFrame that will have new column added
+    role (str): Expression according to which the new column will be calculated
+    new_column (str): Name of the new column
+
+    Returns:
+    pd.DataFrame: modified DataFrame with added additional column
+    """
     df = df.copy()
     try:
         check_column_name(new_column)
@@ -42,8 +72,11 @@ def add_virtual_column(df: pd.DataFrame, role: str, new_column: str) -> pd.DataF
         print(e.message)
         return pd.DataFrame([])
 
+    # holds last encountered sign to implement adding / substraction of multiplication results
     current_sign = '+'
-
+    # variable for holding result of multiplication operations to maintain order of operations
+    _temp = None
+    df[new_column] = 0
     for idx, clause in enumerate(parsed_operations):
         match clause[0]:
             case 'column':
@@ -52,26 +85,19 @@ def add_virtual_column(df: pd.DataFrame, role: str, new_column: str) -> pd.DataF
                     return pd.DataFrame([])
                 if idx+1 < len(parsed_operations) and parsed_operations[idx+1][1] == '*':
                     # there will be multiplication so dont add / substract just yet save to buffer
-                    if not '_temp' in df.columns:
-                        df['_temp'] = df[clause[1]] * (-1) if current_sign == '-' else df[clause[1]]
+                    if _temp is None:
+                        _temp = df[clause[1]] * (-1) if current_sign == '-' else df[clause[1]].copy()
                         current_sign = '+' # flip back to default
                     else:
-                        print('brr')
                         # temp is already there and next will be multiplication, dont add it yet just expand
-                        df['_temp'] *= df[clause[1]]
+                        _temp *= df[clause[1]]
                 else:
-                    # end, or there is a plus / minus
-                    if '_temp' in df.columns:
-                        if new_column not in df.columns:
-                            df[new_column] = df['_temp'] * df[clause[1]]
-                        else:
-                            df[new_column] += df['_temp'] * df[clause[1]]
-                        df.drop(['_temp'], axis=1, inplace=True)
+                    # end of operations chain, or there is a plus / minus so need to commit possible multiplication result
+                    if _temp is not None:
+                        df[new_column] += _temp * df[clause[1]]
+                        _temp = None
                     else:
-                        if new_column not in df.columns:
-                            df[new_column] = df[clause[1]] * (-1) if current_sign == '-' else df[clause[1]]
-                        else:
-                            df[new_column] += df[clause[1]] * (-1) if current_sign == '-' else df[clause[1]]
+                        df[new_column] += df[clause[1]] * (-1) if current_sign == '-' else df[clause[1]]
                         current_sign = '+' # flip back to default
             case 'operator':
                 if clause[1] in ['-', '+']:
